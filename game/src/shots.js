@@ -1,39 +1,50 @@
-// Screenshot scenes behind ?shot=start|play|goal|end. Every scene is played forward
-// by the real simulation (demo autopilot through the same step/kick functions a human
-// match uses), so scores, the pass chain, stats and the clock in a screenshot are one
-// consistent match state — nothing is staged by hand.
+// Screenshot staging behind ?shot=start|play|goal|end.
+// Each scene is a real match played forward by the simulation itself — the
+// demo autopilot drives both teams through the same step() a human match
+// uses — so the score, the chain, the clock and the stats on a screenshot
+// are one consistent moment of one match. Nothing is posed by hand.
+
 import { MATCH_SECONDS, STEP } from './config.js';
 import { EVENT_GOAL_COR, EVENT_OVER } from './world.js';
 import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
 
-function run(world, seconds) {
-  let events = 0;
-  const n = Math.round(seconds / STEP);
-  for (let i = 0; i < n; i += 1) events |= world.step(STEP, null, true);
-  return events;
+// Play the demo match forward, collecting the events that went by.
+function play(world, seconds) {
+  let seen = 0;
+  const steps = Math.round(seconds / STEP);
+  for (let i = 0; i < steps; i++) seen |= world.step(STEP, { demo: true });
+  return seen;
 }
 
 export function stageShot(name, world) {
-  world.reset();
   if (name === 'play') {
-    run(world, 34); // mid-match: wind has turned once, a chain is usually alive
-    return { screen: SCREEN_PLAY, best: 0 };
+    // Half a minute in: the wind has veered once, attacks have formed.
+    // Step on finely, if needed, until Coral's pass chain is alive, so
+    // the frame shows the mechanic the game is about.
+    play(world, 34);
+    const maxSteps = Math.round(25 / STEP);
+    for (let i = 0; i < maxSteps && world.chain < 2 && !world.over; i++) {
+      world.step(STEP, { demo: true });
+    }
+    return { screen: SCREEN_PLAY };
   }
   if (name === 'goal') {
-    // Play until Coral score (the demo attack is persistent), then hold the banner frame.
+    // Keep playing until Coral score, then hold the frame the banner is on.
     let scored = false;
-    for (let s = 0; s < MATCH_SECONDS - 2 && !scored; s += 1) {
-      if (run(world, 1) & EVENT_GOAL_COR) scored = true;
+    for (let s = 0; s < MATCH_SECONDS - 2 && !scored; s++) {
+      scored = (play(world, 1) & EVENT_GOAL_COR) !== 0;
     }
-    if (!scored) run(world, 6);
-    return { screen: SCREEN_PLAY, best: 0 };
+    if (!scored) play(world, 6);
+    return { screen: SCREEN_PLAY };
   }
   if (name === 'end') {
-    for (let s = 0; s < MATCH_SECONDS + 2; s += 1) {
-      if (run(world, 1) & EVENT_OVER) break;
+    for (let s = 0; s < MATCH_SECONDS + 2; s++) {
+      if (play(world, 1) & EVENT_OVER) break;
     }
-    return { screen: SCREEN_OVER, best: 0 };
+    return { screen: SCREEN_OVER };
   }
-  run(world, 2);
-  return { screen: SCREEN_TITLE, best: 0 };
+  // 'start': the opening moment — teams in formation behind the title
+  // card. Kept short on purpose: no shot can have developed yet.
+  play(world, 1.2);
+  return { screen: SCREEN_TITLE };
 }

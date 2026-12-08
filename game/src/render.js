@@ -1,205 +1,300 @@
-// Harbour Wind Cup — canvas renderer. Paints the scoreboard bar (score, clock,
-// wind arrow, Coral's pass-chain meter), the pitch with its two goals, the corner
-// flags bending with the wind, both teams, the ball, and the overlay screens
-// (title, paused, goal/wind banners, full time with the match stats).
+// Harbour Wind Cup — canvas rendering.
+// Draws the whole scene from the world's state: scoreboard with the wind
+// gauge, the pitch with its corner flags flying in the wind, the players,
+// the ball, and the title / full-time overlays. Nothing here changes the
+// world; it only reads it.
 
-import { BALL_R, CHAIN, FIELD, FONT, GOAL, MATCH_SECONDS, PALETTE, PITCH, PLAYER_R, TEAMS } from './config.js';
+import {
+  VIEW_W, VIEW_H, BAR_H, PITCH_X, PITCH_Y, PITCH_W, PITCH_H,
+  GOAL_HALF, PLAYER_R, BALL_R, MATCH_SECONDS, TEAM_NAMES, TEAM_SHORT,
+  SIDE_CORAL, CHAIN_BONUS,
+} from './config.js';
 
 export const SCREEN_TITLE = 0;
 export const SCREEN_PLAY = 1;
-export const SCREEN_PAUSED = 2;
-export const SCREEN_OVER = 3;
+export const SCREEN_OVER = 2;
 
-function rr(ctx, x, y, w, h, r) {
+const CORAL = '#1abc9c';
+const CORAL_DARK = '#0f7a66';
+const EMBER = '#e8703a';
+const EMBER_DARK = '#9c4520';
+const KEEPER = '#f2c230';
+const INK = '#0a1a24';
+const PAPER = '#f4f1e6';
+
+function px(x) { return PITCH_X + x; }
+function py(y) { return PITCH_Y + y; }
+
+function circle(ctx, x, y, r) {
   ctx.beginPath();
-  ctx.roundRect(x, y, w, h, r);
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
 }
 
-export function createRenderer(canvas) {
-  const ctx = canvas.getContext('2d');
+function text(ctx, str, x, y, { size = 20, color = PAPER, align = 'left', bold = true, alpha = 1 } = {}) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = color;
+  ctx.font = `${bold ? '700' : '400'} ${size}px system-ui, 'Segoe UI', sans-serif`;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'middle';
+  ctx.fillText(str, x, y);
+  ctx.restore();
+}
 
-  function fit() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.round(window.innerWidth * dpr);
-    canvas.height = Math.round(window.innerHeight * dpr);
+function clockText(world) {
+  const left = Math.max(0, MATCH_SECONDS - world.t);
+  const m = Math.floor(left / 60);
+  const s = Math.floor(left % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function drawScoreboard(ctx, world) {
+  ctx.fillStyle = INK;
+  ctx.fillRect(0, 0, VIEW_W, BAR_H);
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  ctx.fillRect(0, BAR_H - 2, VIEW_W, 2);
+
+  // Score, left.
+  ctx.fillStyle = CORAL;
+  ctx.fillRect(24, 18, 16, 28);
+  text(ctx, `${TEAM_SHORT[0]}  ${world.score[0]}`, 52, BAR_H / 2, { size: 25 });
+  text(ctx, '—', 196, BAR_H / 2, { size: 22, alpha: 0.7 });
+  ctx.fillStyle = EMBER;
+  ctx.fillRect(224, 18, 16, 28);
+  text(ctx, `${world.score[1]}  ${TEAM_SHORT[1]}`, 252, BAR_H / 2, { size: 25 });
+
+  // Clock, centre.
+  text(ctx, clockText(world), VIEW_W / 2, BAR_H / 2, { size: 30, align: 'center' });
+
+  // Wind gauge, right: the harbour wind is a player in this match, so it
+  // gets a place on the scoreboard. Arrow points where the wind blows to.
+  const gx = VIEW_W - 210;
+  const gy = BAR_H / 2;
+  text(ctx, 'HARBOUR WIND', gx - 28, gy, { size: 15, alpha: 0.75, align: 'right' });
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(gx, gy, 19, 0, Math.PI * 2);
+  ctx.stroke();
+  const a = world.wind.angle;
+  const ax = gx + Math.cos(a) * 13;
+  const ay = gy + Math.sin(a) * 13;
+  ctx.strokeStyle = '#ffd94d';
+  ctx.fillStyle = '#ffd94d';
+  ctx.beginPath();
+  ctx.moveTo(gx - Math.cos(a) * 10, gy - Math.sin(a) * 10);
+  ctx.lineTo(ax, ay);
+  ctx.stroke();
+  circle(ctx, ax, ay, 3.5);
+  ctx.restore();
+  const knots = Math.round(world.wind.strength / 28);
+  text(ctx, `${knots} kn`, gx + 30, gy, { size: 17 });
+  const veerIn = Math.max(0, Math.ceil(20 - world.wind.t));
+  text(ctx, `veers ${veerIn}s`, gx + 86, gy, { size: 13, alpha: 0.6 });
+}
+
+function drawPitch(ctx, world) {
+  // Surround: harbour boards.
+  ctx.fillStyle = '#12303f';
+  ctx.fillRect(0, BAR_H, VIEW_W, VIEW_H - BAR_H);
+
+  // Grass stripes along the pitch's length.
+  const bands = 10;
+  for (let i = 0; i < bands; i++) {
+    ctx.fillStyle = i % 2 ? '#37924a' : '#3fa355';
+    ctx.fillRect(PITCH_X + (PITCH_W / bands) * i, PITCH_Y, PITCH_W / bands + 1, PITCH_H);
   }
-  window.addEventListener('resize', fit);
-  fit();
 
-  function drawBar(state) {
-    ctx.fillStyle = PALETTE.bar; ctx.fillRect(0, 0, FIELD.width, 88);
-    ctx.fillStyle = PALETTE.barLine; ctx.fillRect(0, 88, FIELD.width, 3);
-    ctx.fillStyle = PALETTE.text; ctx.font = `700 25px ${FONT}`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    ctx.fillText('HARBOUR WIND CUP', 22, 30);
-    ctx.font = `400 14px ${FONT}`; ctx.fillStyle = PALETTE.muted;
-    ctx.fillText('The wind is the twelfth player', 22, 62);
+  // Lines.
+  ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(PITCH_X, PITCH_Y, PITCH_W, PITCH_H);
+  ctx.beginPath();
+  ctx.moveTo(PITCH_X + PITCH_W / 2, PITCH_Y);
+  ctx.lineTo(PITCH_X + PITCH_W / 2, PITCH_Y + PITCH_H);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(PITCH_X + PITCH_W / 2, PITCH_Y + PITCH_H / 2, 74, 0, Math.PI * 2);
+  ctx.stroke();
+  // Boxes.
+  for (const flip of [0, 1]) {
+    const gx = flip ? PITCH_X + PITCH_W : PITCH_X;
+    const dir = flip ? -1 : 1;
+    ctx.strokeRect(Math.min(gx, gx + dir * 150), PITCH_Y + PITCH_H / 2 - 150, 150, 300);
+    ctx.strokeRect(Math.min(gx, gx + dir * 62), PITCH_Y + PITCH_H / 2 - 84, 62, 168);
+  }
+  // Goals: frames and nets just outside the lines.
+  for (const flip of [0, 1]) {
+    const gx = flip ? PITCH_X + PITCH_W : PITCH_X;
+    const dir = flip ? 1 : -1;
+    ctx.fillStyle = 'rgba(255,255,255,0.18)';
+    ctx.fillRect(Math.min(gx, gx + dir * 24), PITCH_Y + PITCH_H / 2 - GOAL_HALF, 24, GOAL_HALF * 2);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(Math.min(gx, gx + dir * 24), PITCH_Y + PITCH_H / 2 - GOAL_HALF, 24, GOAL_HALF * 2);
+  }
 
-    // Score + clock, centre.
-    ctx.textAlign = 'center';
-    ctx.font = `700 30px ${FONT}`; ctx.fillStyle = PALETTE.text;
-    ctx.fillText(`${TEAMS[0].short}  ${state.score[0]} — ${state.score[1]}  ${TEAMS[1].short}`, 520, 32);
-    const mm = Math.floor(state.clock / 60), ss = Math.floor(state.clock % 60);
-    ctx.font = `600 17px ${FONT}`; ctx.fillStyle = state.clock <= 10 && !state.over ? '#ff7a6b' : PALETTE.gold;
-    ctx.fillText(`${mm}:${String(ss).padStart(2, '0')}`, 520, 64);
-
-    // Wind gauge.
-    ctx.textAlign = 'left';
-    ctx.font = `700 15px ${FONT}`; ctx.fillStyle = PALETTE.wind;
-    ctx.fillText('WIND', 760, 26);
-    const ax = 836, ay = 26;
-    ctx.strokeStyle = PALETTE.wind; ctx.lineWidth = 3; ctx.beginPath();
-    if (state.wind.dir !== 0) {
-      ctx.moveTo(ax - 16 * state.wind.dir, ay); ctx.lineTo(ax + 16 * state.wind.dir, ay);
-      ctx.lineTo(ax + 8 * state.wind.dir, ay - 6); ctx.moveTo(ax + 16 * state.wind.dir, ay); ctx.lineTo(ax + 8 * state.wind.dir, ay + 6);
-    } else { ctx.moveTo(ax - 14, ay); ctx.lineTo(ax + 14, ay); }
+  // Corner flags fly with the wind.
+  const corners = [
+    [PITCH_X, PITCH_Y], [PITCH_X + PITCH_W, PITCH_Y],
+    [PITCH_X, PITCH_Y + PITCH_H], [PITCH_X + PITCH_W, PITCH_Y + PITCH_H],
+  ];
+  const a = world.wind.angle;
+  for (const [fx, fy] of corners) {
+    ctx.strokeStyle = '#ffd94d';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(fx, fy);
+    ctx.lineTo(fx, fy - 20);
     ctx.stroke();
-    ctx.font = `400 14px ${FONT}`; ctx.fillStyle = PALETTE.text;
-    ctx.fillText(`${state.wind.label} · ${Math.round(state.wind.strength)} kn · turns in ${Math.ceil(state.wind.timer)}s`, 760, 52);
-
-    // Coral pass-chain meter.
-    ctx.font = `700 15px ${FONT}`; ctx.fillStyle = PALETTE.gold;
-    ctx.fillText('PASS CHAIN', 1062, 26);
-    for (let i = 0; i < CHAIN.max; i += 1) {
-      ctx.fillStyle = i < state.chain ? PALETTE.gold : '#33505f';
-      rr(ctx, 1062 + i * 34, 38, 28, 14, 4); ctx.fill();
-    }
-    ctx.font = `400 13px ${FONT}`; ctx.fillStyle = PALETTE.muted;
-    ctx.fillText(state.chain > 0 ? `next COR shot +${Math.round(state.chain * CHAIN.shotBonusPerLink * 100)}% pace` : 'complete passes to charge a shot', 1062, 68);
+    ctx.fillStyle = '#e8452c';
+    ctx.beginPath();
+    ctx.moveTo(fx, fy - 20);
+    ctx.lineTo(fx + Math.cos(a) * 15, fy - 20 + Math.sin(a) * 15 + 4);
+    ctx.lineTo(fx, fy - 11);
+    ctx.closePath();
+    ctx.fill();
   }
+}
 
-  function drawPitch(state) {
-    // Stripes.
-    const stripes = 12;
-    for (let i = 0; i < stripes; i += 1) {
-      ctx.fillStyle = i % 2 ? PALETTE.grassA : PALETTE.grassB;
-      ctx.fillRect(PITCH.x + (PITCH.w / stripes) * i, PITCH.y, PITCH.w / stripes, PITCH.h);
-    }
-    ctx.strokeStyle = PALETTE.line; ctx.lineWidth = 3;
-    ctx.strokeRect(PITCH.x, PITCH.y, PITCH.w, PITCH.h);
-    // Halfway line + centre circle.
-    ctx.beginPath(); ctx.moveTo(PITCH.x + PITCH.w / 2, PITCH.y); ctx.lineTo(PITCH.x + PITCH.w / 2, PITCH.y + PITCH.h); ctx.stroke();
-    ctx.beginPath(); ctx.arc(PITCH.x + PITCH.w / 2, PITCH.y + PITCH.h / 2, 62, 0, Math.PI * 2); ctx.stroke();
-    // Boxes.
-    for (const side of [0, 1]) {
-      const bx = side === 0 ? PITCH.x : PITCH.x + PITCH.w - 120;
-      ctx.strokeRect(bx, PITCH.y + PITCH.h / 2 - 110, 120, 220);
-      const sx = side === 0 ? PITCH.x : PITCH.x + PITCH.w - 48;
-      ctx.strokeRect(sx, PITCH.y + PITCH.h / 2 - 58, 48, 116);
-      // Goal.
-      const gx = side === 0 ? PITCH.x - GOAL.depth : PITCH.x + PITCH.w;
-      ctx.fillStyle = '#f4f8f5'; ctx.fillRect(gx, PITCH.y + PITCH.h / 2 - GOAL.mouth / 2, GOAL.depth, GOAL.mouth);
-      ctx.strokeStyle = '#c8d4cc'; ctx.lineWidth = 1;
-      for (let i = 1; i < 5; i += 1) { ctx.beginPath(); ctx.moveTo(gx, PITCH.y + PITCH.h / 2 - GOAL.mouth / 2 + (GOAL.mouth / 5) * i); ctx.lineTo(gx + GOAL.depth, PITCH.y + PITCH.h / 2 - GOAL.mouth / 2 + (GOAL.mouth / 5) * i); ctx.stroke(); }
-    }
-    // Corner flags, leaning with the wind.
-    for (const [fx, fy] of [[PITCH.x, PITCH.y], [PITCH.x + PITCH.w, PITCH.y], [PITCH.x, PITCH.y + PITCH.h], [PITCH.x + PITCH.w, PITCH.y + PITCH.h]]) {
-      ctx.strokeStyle = '#e8e8e8'; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.moveTo(fx, fy); ctx.lineTo(fx, fy - 26); ctx.stroke();
-      const lean = state.wind.dir * (4 + state.wind.strength * 0.9);
-      ctx.fillStyle = PALETTE.gold;
-      ctx.beginPath(); ctx.moveTo(fx, fy - 26); ctx.lineTo(fx + lean + (state.wind.dir >= 0 ? 13 : -13), fy - 21); ctx.lineTo(fx, fy - 15); ctx.closePath(); ctx.fill();
-    }
-  }
+function drawChain(ctx, world) {
+  if (world.chain < 1 || world.over) return;
+  const label = `PASS CHAIN ×${world.chain}  ·  NEXT CORAL SHOT +${Math.round(world.chain * CHAIN_BONUS * 100)}% PACE`;
+  ctx.save();
+  ctx.font = '700 15px system-ui, sans-serif';
+  const w = ctx.measureText(label).width + 30;
+  ctx.fillStyle = 'rgba(10,26,36,0.82)';
+  ctx.beginPath();
+  ctx.roundRect(VIEW_W / 2 - w / 2, BAR_H + 8, w, 28, 14);
+  ctx.fill();
+  ctx.restore();
+  text(ctx, label, VIEW_W / 2, BAR_H + 22, { size: 15, align: 'center', color: '#7fe7d2' });
+}
 
-  function drawPlayers(state, screen) {
-    for (const p of state.players) {
-      const t = TEAMS[p.team];
-      // Shadow.
-      ctx.fillStyle = 'rgba(0,0,0,0.25)';
-      ctx.beginPath(); ctx.ellipse(p.x, p.y + PLAYER_R * 0.85, PLAYER_R * 0.9, 5, 0, 0, Math.PI * 2); ctx.fill();
-      // Body.
-      ctx.fillStyle = t.shirt;
-      ctx.beginPath(); ctx.arc(p.x, p.y, PLAYER_R, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = t.trim; ctx.lineWidth = 2; ctx.stroke();
-      // Head.
-      ctx.fillStyle = p.team === 0 ? '#f2c79b' : '#8a5a3b';
-      ctx.beginPath(); ctx.arc(p.x, p.y - 2, 5.5, 0, Math.PI * 2); ctx.fill();
-      // Number.
-      ctx.fillStyle = t.trim; ctx.font = `700 10px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(String(p.num), p.x, p.y + 6);
-      // Active marker for the human's current man.
-      if (screen === SCREEN_PLAY && state.players[state.activeIdx] === p) {
-        ctx.strokeStyle = PALETTE.gold; ctx.lineWidth = 2.5;
-        ctx.beginPath(); ctx.arc(p.x, p.y, PLAYER_R + 5 + Math.sin(performance.now() / 180) * 1.5, 0, Math.PI * 2); ctx.stroke();
-        ctx.fillStyle = PALETTE.gold;
-        ctx.beginPath(); ctx.moveTo(p.x - 6, p.y - PLAYER_R - 16); ctx.lineTo(p.x + 6, p.y - PLAYER_R - 16); ctx.lineTo(p.x, p.y - PLAYER_R - 9); ctx.closePath(); ctx.fill();
-      }
-      // Stamina tick under sprinting players.
-      if (p.stamina < 0.35) {
-        ctx.fillStyle = '#263b47'; ctx.fillRect(p.x - 12, p.y + PLAYER_R + 4, 24, 4);
-        ctx.fillStyle = '#ffb35c'; ctx.fillRect(p.x - 12, p.y + PLAYER_R + 4, 24 * p.stamina, 4);
-      }
+function drawPlayers(ctx, world) {
+  for (const p of world.players) {
+    const x = px(p.x);
+    const y = py(p.y);
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.beginPath();
+    ctx.ellipse(x, y + PLAYER_R - 2, PLAYER_R, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    const isKeeper = p.role === 'GK';
+    ctx.fillStyle = isKeeper ? KEEPER : p.side === SIDE_CORAL ? CORAL : EMBER;
+    circle(ctx, x, y, PLAYER_R);
+    ctx.strokeStyle = isKeeper ? '#8a6d14' : p.side === SIDE_CORAL ? CORAL_DARK : EMBER_DARK;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(x, y, PLAYER_R - 1.5, 0, Math.PI * 2);
+    ctx.stroke();
+    // Facing tick.
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + p.faceX * (PLAYER_R + 4), y + p.faceY * (PLAYER_R + 4));
+    ctx.stroke();
+    // A tired player's ring fades — stamina you can see.
+    if (p.stamina < 0.35) {
+      ctx.strokeStyle = 'rgba(255,217,77,0.8)';
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.arc(x, y, PLAYER_R + 4, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if (world.controlled === p) {
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(x, y, PLAYER_R + 7, 0, Math.PI * 2);
+      ctx.stroke();
+      const bob = Math.sin(performance.now() / 180) * 3;
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(x - 7, y - PLAYER_R - 18 + bob);
+      ctx.lineTo(x + 7, y - PLAYER_R - 18 + bob);
+      ctx.lineTo(x, y - PLAYER_R - 9 + bob);
+      ctx.closePath();
+      ctx.fill();
     }
   }
+}
 
-  function drawBall(state) {
-    const b = state.ball;
-    if (b.power > 0) {
-      ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.moveTo(b.x - b.vx * 0.06, b.y - b.vy * 0.06); ctx.lineTo(b.x, b.y); ctx.stroke();
-    }
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath(); ctx.arc(b.x, b.y, BALL_R, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#22303a';
-    ctx.beginPath(); ctx.arc(b.x, b.y, 3, 0, Math.PI * 2); ctx.fill();
+function drawBall(ctx, world) {
+  const b = world.ball;
+  const x = px(b.x);
+  const y = py(b.y);
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.beginPath();
+  ctx.ellipse(x, y + 5, BALL_R + 1, 3.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  circle(ctx, x, y, BALL_R);
+  ctx.fillStyle = '#20303a';
+  circle(ctx, x - 2, y - 1, 1.8);
+  circle(ctx, x + 2.5, y + 2, 1.5);
+}
+
+function drawBanner(ctx, world) {
+  if (world.bannerT <= 0) return;
+  const side = world.bannerSide;
+  ctx.fillStyle = 'rgba(10,26,36,0.78)';
+  ctx.fillRect(0, VIEW_H / 2 - 62, VIEW_W, 124);
+  text(ctx, 'GOAL!', VIEW_W / 2, VIEW_H / 2 - 22, {
+    size: 54, align: 'center', color: side === SIDE_CORAL ? '#7fe7d2' : '#ffb59a',
+  });
+  text(ctx, TEAM_NAMES[side], VIEW_W / 2, VIEW_H / 2 + 34, { size: 24, align: 'center' });
+}
+
+function overlay(ctx) {
+  ctx.fillStyle = 'rgba(8,20,28,0.62)';
+  ctx.fillRect(0, BAR_H, VIEW_W, VIEW_H - BAR_H);
+}
+
+function drawTitle(ctx, world) {
+  overlay(ctx);
+  text(ctx, 'HARBOUR WIND CUP', VIEW_W / 2, 218, { size: 62, align: 'center', color: '#ffd94d' });
+  text(ctx, 'The wind is the twelfth player.', VIEW_W / 2, 272, { size: 25, align: 'center' });
+  text(ctx, 'Coral Mariners vs Ember Dockers · one 2-minute match · the harbour wind veers every 20 seconds', VIEW_W / 2, 330, { size: 18, align: 'center', bold: false, alpha: 0.9 });
+  text(ctx, 'Completed Coral passes build a chain — every link makes the next Coral shot 16% faster.', VIEW_W / 2, 362, { size: 18, align: 'center', bold: false, alpha: 0.9 });
+  text(ctx, 'WASD / arrows  move  ·  Shift  sprint  ·  J  pass  ·  K  shoot  ·  L  tackle  ·  P  pause', VIEW_W / 2, 428, { size: 19, align: 'center' });
+  text(ctx, 'Press ENTER to play — a demo match is running behind this card', VIEW_W / 2, 486, { size: 21, align: 'center', color: '#7fe7d2' });
+}
+
+function drawOver(ctx, world) {
+  overlay(ctx);
+  text(ctx, 'FULL TIME', VIEW_W / 2, 168, { size: 44, align: 'center', color: '#ffd94d' });
+  text(ctx, `${TEAM_SHORT[0]}  ${world.score[0]} — ${world.score[1]}  ${TEAM_SHORT[1]}`, VIEW_W / 2, 224, { size: 36, align: 'center' });
+  const s = world.stats;
+  const possTotal = Math.max(1, s.poss[0] + s.poss[1]);
+  const rows = [
+    ['Shots', s.shots[0], s.shots[1]],
+    ['Passes completed', s.passes[0], s.passes[1]],
+    ['Saves', s.saves[0], s.saves[1]],
+    ['Possession', `${Math.round((s.poss[0] / possTotal) * 100)}%`, `${Math.round((s.poss[1] / possTotal) * 100)}%`],
+  ];
+  let y = 292;
+  for (const [label, cor, emb] of rows) {
+    text(ctx, String(cor), VIEW_W / 2 - 130, y, { size: 22, align: 'right', color: '#7fe7d2' });
+    text(ctx, label, VIEW_W / 2, y, { size: 19, align: 'center', alpha: 0.85 });
+    text(ctx, String(emb), VIEW_W / 2 + 130, y, { size: 22, color: '#ffb59a' });
+    y += 40;
   }
+  text(ctx, 'Every number above was counted by the same simulation that played the match.', VIEW_W / 2, y + 12, { size: 16, align: 'center', bold: false, alpha: 0.8 });
+  text(ctx, 'Press R for a new match', VIEW_W / 2, y + 52, { size: 20, align: 'center', color: '#7fe7d2' });
+}
 
-  function banner(state) {
-    if (!state.banner) return;
-    ctx.fillStyle = 'rgba(9,24,34,0.82)';
-    rr(ctx, FIELD.width / 2 - 330, 150, 660, 92, 14); ctx.fill();
-    ctx.fillStyle = PALETTE.gold; ctx.font = `800 34px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(state.banner.text, FIELD.width / 2, 184);
-    if (state.banner.sub) { ctx.fillStyle = PALETTE.text; ctx.font = `400 16px ${FONT}`; ctx.fillText(state.banner.sub, FIELD.width / 2, 218); }
-  }
-
-  function overlay(state, screen, best) {
-    if (screen === SCREEN_PLAY) { banner(state); return; }
-    ctx.fillStyle = 'rgba(8,20,29,0.72)'; ctx.fillRect(0, 88, FIELD.width, FIELD.height - 88);
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    if (screen === SCREEN_TITLE) {
-      ctx.fillStyle = PALETTE.gold; ctx.font = `800 54px ${FONT}`;
-      ctx.fillText('HARBOUR WIND CUP', FIELD.width / 2, 250);
-      ctx.fillStyle = PALETTE.text; ctx.font = `400 21px ${FONT}`;
-      ctx.fillText('Coral Mariners vs Ember Dockers — one 2-minute match, and the wind plays too.', FIELD.width / 2, 302);
-      ctx.font = `400 18px ${FONT}`; ctx.fillStyle = '#cfe3da';
-      ctx.fillText('The harbour wind turns every 20 seconds and bends every pass and shot.', FIELD.width / 2, 342);
-      ctx.fillText('Into the wind: keep it short. With the wind: shoot early. Chain passes to charge a power shot.', FIELD.width / 2, 372);
-      ctx.fillStyle = PALETTE.muted; ctx.font = `400 16px ${FONT}`;
-      ctx.fillText('Move WASD / arrows · Sprint Shift · Pass J · Shoot K · Tackle L · Pause P', FIELD.width / 2, 428);
-      ctx.fillStyle = PALETTE.gold; ctx.font = `700 22px ${FONT}`;
-      ctx.fillText('Press Space or click to kick off', FIELD.width / 2, 478);
-      if (best) { ctx.fillStyle = PALETTE.muted; ctx.font = `400 15px ${FONT}`; ctx.fillText(`Best winning margin so far: ${best}`, FIELD.width / 2, 516); }
-    } else if (screen === SCREEN_PAUSED) {
-      ctx.fillStyle = PALETTE.text; ctx.font = `800 40px ${FONT}`; ctx.fillText('PAUSED', FIELD.width / 2, 330);
-      ctx.fillStyle = PALETTE.muted; ctx.font = `400 17px ${FONT}`; ctx.fillText('Press P or Space to play on', FIELD.width / 2, 380);
-    } else if (screen === SCREEN_OVER) {
-      const diff = state.score[0] - state.score[1];
-      ctx.fillStyle = PALETTE.gold; ctx.font = `800 46px ${FONT}`;
-      ctx.fillText('FULL TIME', FIELD.width / 2, 218);
-      ctx.fillStyle = PALETTE.text; ctx.font = `700 34px ${FONT}`;
-      ctx.fillText(`Coral Mariners ${state.score[0]} — ${state.score[1]} Ember Dockers`, FIELD.width / 2, 272);
-      ctx.font = `600 21px ${FONT}`; ctx.fillStyle = diff > 0 ? '#7fe3b0' : diff < 0 ? '#ff9d8a' : PALETTE.text;
-      ctx.fillText(diff > 0 ? 'The Mariners ride the wind home!' : diff < 0 ? 'The Dockers take the cup this time.' : 'Honours shared in the harbour wind.', FIELD.width / 2, 314);
-      const poss = state.stats.possession, total = Math.max(1, poss[0] + poss[1]);
-      ctx.font = `400 18px ${FONT}`; ctx.fillStyle = '#cfe3da';
-      ctx.fillText(`Shots  COR ${state.stats.shots[0]} — ${state.stats.shots[1]} EMB      Passes  COR ${state.stats.passes[0]} — ${state.stats.passes[1]} EMB`, FIELD.width / 2, 366);
-      ctx.fillText(`Saves  COR ${state.stats.saves[0]} — ${state.stats.saves[1]} EMB      Possession  COR ${Math.round((poss[0] / total) * 100)}% — ${Math.round((poss[1] / total) * 100)}% EMB`, FIELD.width / 2, 398);
-      ctx.fillStyle = PALETTE.gold; ctx.font = `700 19px ${FONT}`;
-      ctx.fillText('Press Space or click to play again', FIELD.width / 2, 462);
-    }
-  }
-
-  function draw(state, screen, best) {
-    const scale = Math.min(canvas.width / FIELD.width, canvas.height / FIELD.height);
-    ctx.setTransform(scale, 0, 0, scale, (canvas.width - FIELD.width * scale) / 2, (canvas.height - FIELD.height * scale) / 2);
-    ctx.fillStyle = PALETTE.backdrop; ctx.fillRect(0, 0, FIELD.width, FIELD.height);
-    drawBar(state);
-    drawPitch(state);
-    drawPlayers(state, screen);
-    drawBall(state);
-    overlay(state, screen, best);
-  }
-
-  return { draw };
+export function draw(ctx, world, screen) {
+  drawScoreboard(ctx, world);
+  drawPitch(ctx, world);
+  drawChain(ctx, world);
+  drawPlayers(ctx, world);
+  drawBall(ctx, world);
+  if (screen === SCREEN_PLAY) drawBanner(ctx, world);
+  if (screen === SCREEN_TITLE) drawTitle(ctx, world);
+  if (screen === SCREEN_OVER) drawOver(ctx, world);
 }
